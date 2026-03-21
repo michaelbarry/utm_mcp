@@ -1283,5 +1283,9 @@ def fix_efi_storage_error(vm_name: str) -> str:
 # Entry Point
 # ---------------------------------------------------------------------------
 
-if __name__ == "__main__":
+def main():
     mcp.run()
+
+
+if __name__ == "__main__":
+    main()
