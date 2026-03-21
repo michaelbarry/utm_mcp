@@ -51,17 +51,8 @@ Or manually add to `~/Library/Application Support/Claude/claude_desktop_config.j
 
 ## Claude Code Configuration
 
-Add to your Claude Code MCP settings:
-
-```json
-{
-  "mcpServers": {
-    "utm": {
-      "command": "uv",
-      "args": ["--directory", "/path/to/utm_mcp", "run", "utm-mcp"]
-    }
-  }
-}
+```bash
+claude mcp add -s user utm -- uv --directory /path/to/utm_mcp run utm-mcp
 ```
 
 ## Tools
