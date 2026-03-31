@@ -146,6 +146,25 @@ If this returns `agent works`, guest operations are ready to use.
 
 UTM can be configured to store VMs on an external volume via UTM preferences. This is recommended for machines with limited internal storage.
 
+## Troubleshooting
+
+### `utmctl` returns no VMs (OSStatus error -1743)
+
+`utmctl` communicates with UTM.app via Apple Events. If the app running `utmctl` (Terminal, iTerm, VS Code, etc.) hasn't been granted Automation permission, macOS silently blocks the request and no VMs are returned.
+
+**Fix:**
+
+1. Run this command in your terminal to trigger the macOS permission prompt:
+
+   ```bash
+   osascript -e 'tell application "UTM" to get name of every virtual machine'
+   ```
+
+2. Approve the dialog that appears, granting your terminal app permission to control UTM.
+3. You can verify or manage this permission in **System Settings → Privacy & Security → Automation**.
+
+> **Note:** If you're using the App Store (sandboxed) version of UTM and continue to have issues, the [direct download](https://mac.getutm.app/) is known to work more reliably with `utmctl`.
+
 ## Limitations
 
 - `utmctl` requires an active GUI session (Apple Events). It does not work over SSH.
