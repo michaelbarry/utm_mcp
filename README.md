@@ -120,6 +120,17 @@ sudo rc-update add qemu-guest-agent
 sudo service qemu-guest-agent start
 ```
 
+**NixOS:**
+
+Add to `configuration.nix`:
+```nix
+services.qemuGuest.enable = true;
+```
+Then rebuild:
+```bash
+sudo nixos-rebuild switch
+```
+
 ### Windows
 
 1. Download the [VirtIO guest tools ISO](https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso)
