@@ -13,6 +13,7 @@ If no path is given, defaults to the directory containing this script.
 
 import json
 import os
+import shutil
 import sys
 
 CONFIG_PATH = os.path.expanduser(
@@ -30,21 +31,23 @@ def main() -> None:
     else:
         source_dir = os.path.dirname(os.path.abspath(__file__))
 
-    venv_python = os.path.join(source_dir, ".venv", "bin", "python")
     mcp_script = os.path.join(source_dir, "utm_mcp.py")
 
     # Validate paths
     if not os.path.isfile(mcp_script):
         print(f"Error: utm_mcp.py not found at {mcp_script}")
         sys.exit(1)
-    if not os.path.isfile(venv_python):
-        print(f"Error: .venv/bin/python not found at {venv_python}")
-        print("Run: python -m venv .venv && .venv/bin/pip install -r requirements.txt")
+
+    # Check that uv is available
+    uv_path = shutil.which("uv")
+    if not uv_path:
+        print("Error: uv not found on PATH")
+        print("Install uv: https://docs.astral.sh/uv/getting-started/installation/")
         sys.exit(1)
 
     server_entry = {
-        "command": venv_python,
-        "args": [mcp_script],
+        "command": uv_path,
+        "args": ["--directory", source_dir, "run", "utm-mcp"],
     }
 
     # Load existing config
@@ -73,8 +76,8 @@ def main() -> None:
         json.dump(config, f, indent=2)
 
     print(f"Added '{SERVER_KEY}' MCP server to {CONFIG_PATH}")
-    print(f"  command: {venv_python}")
-    print(f"  args:    [{mcp_script}]")
+    print(f"  command: {uv_path}")
+    print(f"  args:    [--directory {source_dir} run utm-mcp]")
     print("Restart Claude Desktop to pick up the new server.")
 
 
