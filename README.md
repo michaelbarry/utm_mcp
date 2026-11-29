@@ -154,8 +154,11 @@ If this returns `agent works`, guest operations are ready to use.
 
 - UTM storage is on the local disk rather than external storage
 - Free space would drop below 50 GB after the clone
+- UTM's **Regenerate MAC addresses on clone** setting is disabled
 
 UTM can be configured to store VMs on an external volume via UTM preferences. This is recommended for machines with limited internal storage.
+For unique clone MAC addresses, enable **Settings > QEMU > Regenerate MAC addresses on clone** in UTM.
+If MAC regeneration is disabled or a duplicate source/clone MAC is detected, `utm_clone_vm` returns a blocking remediation response (`BLOCKING`, `MANUAL_ACTION_REQUIRED`, `VALIDATE`, `GOING_FORWARD`). Treat that as a required fix before running source and clone together on the same network.
 
 ## Troubleshooting
 
