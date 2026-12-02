@@ -69,6 +69,41 @@ claude mcp add -s user utm -- uv --directory /path/to/utm_mcp run utm-mcp
 | `utm_clone_vm` | Clone an existing VM (with disk space checks and warnings) |
 | `utm_delete_vm` | Permanently delete a VM (irreversible) |
 | `utm_get_ip_address` | List IP addresses on the guest |
+| `utm_get_version` | Report the installed UTM version |
+| `utm_discard_state` | Discard the on-disk suspend state (UTM 5, requires `confirm: true`) |
+| `utm_provision_macos_guest` | Set up the first account on a freshly installed macOS guest (UTM 5.0.9 and macOS 27+ on host and guest) |
+
+### Snapshots
+
+Requires UTM 5. QEMU VMs support snapshots on macOS. Apple Virtualization VMs require macOS 27 or later and must be stopped for snapshot operations other than deletion.
+
+| Tool | Description |
+|------|-------------|
+| `utm_list_snapshots` | List snapshots newest first with structured IDs, names, and metadata |
+| `utm_create_snapshot` | Save the VM's current state and return the assigned snapshot name |
+| `utm_restore_snapshot` | Replace the VM's current state with a snapshot |
+| `utm_overwrite_snapshot` | Replace a snapshot's contents with the VM's current state |
+| `utm_rename_snapshot` | Rename a snapshot and return the assigned name |
+| `utm_delete_snapshot` | Delete a snapshot and its saved state |
+| `utm_scan_snapshots` | Discover externally created snapshots and mark missing snapshot data |
+
+Use the ID from `utm_list_snapshots` when targeting a snapshot. If a snapshot change times out, check the VM and snapshot state before retrying.
+
+Before discarding saved state, verify a separate recovery snapshot. Choose one that includes running state if you need to recover the suspended session. A QEMU VM paused in memory can still resume from memory after the disk state is discarded. The discard response confirms completion of the UTM command. Start the VM separately and check the guest agent or console to verify that the guest booted.
+
+### AppleScript configuration and installation
+
+These tools require UTM 5 and macOS Automation permission for the app running the MCP server. macOS guests require Apple Silicon.
+
+| Tool | Description |
+|------|-------------|
+| `utm_reload_configuration` | Reload a stopped VM's configuration from disk and discard unsaved settings |
+| `utm_update_qemu_vlan` | Update selected VLAN settings on a stopped QEMU VM's shared or host interface |
+| `utm_create_macos_vm` | Create an Apple Virtualization VM with an optional local recovery IPSW and return its UUID |
+| `utm_install_macos` | Start installing macOS on a stopped Apple VM and erase its primary drive |
+| `utm_get_macos_install_progress` | Query whether installation is in progress and get the completion fraction |
+
+Pass the VM UUID for configuration updates and installation. Once the install completes on a compatible host and guest, call `utm_provision_macos_guest` for first boot. The server passes the password to `utmctl` over standard input.
 
 ### Guest Operations
 
@@ -82,6 +117,8 @@ Require the QEMU guest agent running inside the VM. See [Installing the QEMU Gue
 | `utm_file_push` | Upload text content to a file on the guest |
 
 ### USB
+
+Apple Virtualization USB passthrough requires macOS 27 or later. QEMU USB sharing requires a VM configured for USB sharing.
 
 | Tool | Description |
 |------|-------------|
@@ -184,6 +221,15 @@ If MAC regeneration is disabled or a duplicate source/clone MAC is detected, `ut
 - `utmctl` requires an active GUI session (Apple Events). It does not work over SSH.
 - Guest operations require the QEMU/SPICE guest agent installed and running inside the VM.
 - Clone operations copy the entire VM disk image and can take significant time and space.
+- The UTM 5.0.9 CLI tested here does not expose `attach`. Use the UTM serial console for interactive serial access.
+
+## Running tests
+
+```bash
+uv run --locked python -m unittest discover -s tests -v
+```
+
+The automated suite uses a fake CLI for MCP stdio calls. See [the upgrade plan](UTM_UPGRADE_PLAN.md) for the live UTM test matrix.
 
 ## License
 

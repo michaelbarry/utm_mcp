@@ -14,16 +14,20 @@ Tools are grouped into three categories:
 """
 
 import asyncio
+from ipaddress import IPv4Address, IPv4Network, IPv6Network
+import json
 import logging
 import os
 import plistlib
 import shutil
 from enum import Enum
 from pathlib import Path
-from typing import Optional, List
+from typing import Any, Optional, List
+from uuid import UUID
 
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, Field, ConfigDict, SecretStr, StrictBool
 from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp.exceptions import ToolError
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -70,6 +74,57 @@ class VmIdentifierInput(BaseModel):
         description="UUID or complete name of the virtual machine",
         min_length=1,
     )
+
+
+class SnapshotCreateInput(VmIdentifierInput):
+    name: Optional[str] = Field(default=None, min_length=1, description="Snapshot name")
+
+
+class DiscardStateInput(VmIdentifierInput):
+    confirm: StrictBool = Field(
+        default=False,
+        description="Set to true to confirm that UTM may permanently remove the on-disk suspended session.",
+    )
+
+
+class SnapshotInput(VmIdentifierInput):
+    snapshot: str = Field(min_length=1, description="Snapshot ID or exact name. Prefer the ID from the snapshot list.")
+
+
+class SnapshotRenameInput(SnapshotInput):
+    name: str = Field(min_length=1, description="New snapshot name")
+
+
+class ProvisionMacInput(VmIdentifierInput):
+    model_config = ConfigDict(str_strip_whitespace=False, hide_input_in_errors=True)
+
+    username: str = Field(min_length=1)
+    password: SecretStr
+    full_name: Optional[str] = Field(default=None, min_length=1)
+    auto_login: bool = False
+    enable_ssh: bool = False
+
+
+class VmUuidInput(BaseModel):
+    identifier: UUID = Field(description="UTM virtual machine UUID")
+
+
+class QemuVlanInput(VmUuidInput):
+    interface: int = Field(default=1, ge=1, description="One-based network interface index")
+    ipv4_subnet: Optional[IPv4Network] = None
+    ipv6_prefix: Optional[IPv6Network] = None
+    dhcp_start: Optional[IPv4Address] = None
+    dhcp_end: Optional[IPv4Address] = None
+    isolate_from_host: Optional[bool] = None
+
+
+class CreateMacVmInput(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    name: str = Field(min_length=1)
+    memory_mib: int = Field(default=8192, gt=0)
+    disk_mib: int = Field(default=65536, gt=0)
+    ipsw_path: Optional[str] = Field(default=None, description="Absolute path to a macOS recovery IPSW on the host")
 
 
 class StartVmInput(BaseModel):
@@ -353,12 +408,16 @@ _HIDE_SUPPORTED_SUBCOMMANDS = {
 # Default timeout in seconds for utmctl commands. Start/stop may take
 # longer than simple queries, but anything beyond 30s is likely hung.
 _UTMCTL_TIMEOUT = 30
+_SUSPEND_SAVE_TIMEOUT = 600
+_SNAPSHOT_MUTATION_TIMEOUT = 600
+_MACOS_INSTALL_TIMEOUT = 600
 
 
 async def _run_utmctl(
     *args: str,
     stdin_data: Optional[str] = None,
     timeout: Optional[float] = None,
+    redact_stdin: bool = False,
 ) -> str:
     """Execute a utmctl command and return stdout.
 
@@ -380,6 +439,13 @@ async def _run_utmctl(
             cmd = [UTMCTL_PATH] + arg_list
     else:
         cmd = [UTMCTL_PATH]
+    return await _run_process(cmd, "utmctl", timeout, stdin_data, redact_stdin)
+
+
+async def _run_process(
+    cmd: List[str], program: str, timeout: float,
+    stdin_data: Optional[str] = None, redact_stdin: bool = False,
+) -> str:
     logger.info("Running: %s", " ".join(cmd))
 
     process = await asyncio.create_subprocess_exec(
@@ -395,25 +461,33 @@ async def _run_utmctl(
             process.communicate(input=stdin_bytes),
             timeout=timeout,
         )
-    except asyncio.TimeoutError:
+    except (asyncio.TimeoutError, asyncio.CancelledError) as exc:
         # Kill the hung process
         try:
             process.kill()
             await process.wait()
         except ProcessLookupError:
             pass
+        if isinstance(exc, asyncio.CancelledError):
+            raise
         raise RuntimeError(
-            f"utmctl timed out after {timeout}s running: {' '.join(cmd)}. "
+            f"{program} timed out after {timeout}s running: {' '.join(cmd)}. "
             f"Is UTM.app running in the current user session?"
         )
 
-    stdout_text = stdout.decode("utf-8", errors="replace").strip()
-    stderr_text = stderr.decode("utf-8", errors="replace").strip()
+    stdout_text = stdout.decode("utf-8", errors="replace")
+    stderr_text = stderr.decode("utf-8", errors="replace")
+    if redact_stdin and stdin_data:
+        secret = stdin_data.removesuffix("\n")
+        stdout_text = stdout_text.replace(secret, "[redacted]")
+        stderr_text = stderr_text.replace(secret, "[redacted]")
+    stdout_text = stdout_text.strip()
+    stderr_text = stderr_text.strip()
 
     if process.returncode != 0:
         error_detail = stderr_text or stdout_text or "unknown error"
-        logger.error("utmctl failed (exit %d): %s", process.returncode, error_detail)
-        raise RuntimeError(f"utmctl exited with code {process.returncode}: {error_detail}")
+        logger.error("%s failed (exit %d): %s", program, process.returncode, error_detail)
+        raise RuntimeError(f"{program} exited with code {process.returncode}: {error_detail}")
 
     return stdout_text
 
@@ -706,7 +780,7 @@ async def utm_suspend_vm(params: SuspendVmInput) -> str:
         args = ["suspend", params.identifier]
         if params.save_state:
             args.append("--save-state")
-        output = await _run_utmctl(*args)
+        output = await _run_utmctl(*args, timeout=_SUSPEND_SAVE_TIMEOUT if params.save_state else None)
         return output or f"VM '{params.identifier}' suspended."
     except Exception as e:
         return _format_error(e)
@@ -928,8 +1002,8 @@ async def utm_delete_vm(params: VmIdentifierInput) -> str:
 async def utm_get_ip_address(params: VmIdentifierInput) -> str:
     """List all IP addresses associated with a guest VM's network interfaces.
 
-    IPv4 addresses are listed before IPv6 addresses. Requires the guest agent
-    to be running inside the VM.
+    IPv4 addresses are listed before IPv6 addresses. QEMU VMs require a
+    running guest agent. UTM 5 also supports Apple Virtualization VMs.
 
     Args:
         params: VM identifier (UUID or name).
@@ -940,10 +1014,271 @@ async def utm_get_ip_address(params: VmIdentifierInput) -> str:
     try:
         output = await _run_utmctl("ip-address", params.identifier)
         if not output:
-            return f"No IP addresses found for VM '{params.identifier}'. Is the guest agent running?"
+            return f"No IP addresses found for VM '{params.identifier}'. QEMU VMs require a running guest agent."
         return output
     except Exception as e:
         return _format_error(e)
+
+
+# ===========================================================================
+# Tools: UTM 5 CLI
+# ===========================================================================
+
+
+async def _run_utm_feature(*args: str, minimum: str, **kwargs: Any) -> str:
+    try:
+        return await _run_utmctl(*args, **kwargs)
+    except RuntimeError as exc:
+        detail = str(exc)
+        if "Unknown subcommand" in detail or "Unknown option" in detail:
+            raise ToolError(f"This command requires {minimum}. {detail}") from exc
+        if detail.startswith("utmctl timed out") and kwargs.get("timeout") == _SNAPSHOT_MUTATION_TIMEOUT:
+            raise ToolError(f"{detail} Check the VM and snapshots before retrying. UTM may still be processing the request.") from exc
+        raise ToolError(detail) from exc
+    except OSError as exc:
+        raise ToolError(_format_error(exc)) from exc
+
+
+@mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
+async def utm_get_version() -> str:
+    """Report the installed UTM version."""
+    return await _run_utm_feature("version", minimum="a UTM release with the version command")
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": True, "openWorldHint": False})
+async def utm_discard_state(params: DiscardStateInput) -> str:
+    """Discard on-disk suspend state with explicit confirmation. Verify a recovery snapshot first.
+
+    A QEMU VM paused in memory can still resume that session. This tool does
+    not start the VM or check whether the guest can boot.
+    """
+    if not params.confirm:
+        raise ToolError(
+            "Discarding saved state can permanently lose the suspended session. "
+            "Verify a separate recovery snapshot and set confirm to true to proceed."
+        )
+    output = await _run_utm_feature("discard-state", "--", params.identifier, minimum="UTM 5.0")
+    message = f"UTM completed the saved-state discard command for '{params.identifier}'. Verify guest readiness after starting the VM."
+    return f"{message}\n{output}" if output else message
+
+
+@mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
+async def utm_list_snapshots(params: VmIdentifierInput) -> dict[str, list[dict[str, Any]]]:
+    """List a VM's snapshots, newest first, with IDs, names, and metadata."""
+    output = await _run_utm_feature("snapshot", "list", "--json", "--", params.identifier, minimum="UTM 5.0")
+    try:
+        snapshots = json.loads(output)
+    except ValueError as exc:
+        raise ToolError("utmctl returned invalid snapshot JSON.") from exc
+    if not isinstance(snapshots, list) or any(
+        not isinstance(row, dict) or not isinstance(row.get("id"), str)
+        or not isinstance(row.get("name"), str) for row in snapshots
+    ):
+        raise ToolError("utmctl snapshot JSON must contain a list of snapshots with IDs and names.")
+    return {"snapshots": snapshots}
+
+
+async def _change_snapshot(action: str, identifier: str, *options: str) -> str:
+    return await _run_utm_feature(
+        "snapshot", action, *options, "--", identifier,
+        minimum="UTM 5.0", timeout=_SNAPSHOT_MUTATION_TIMEOUT,
+    )
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False})
+async def utm_create_snapshot(params: SnapshotCreateInput) -> str:
+    """Save the VM's current state as a new snapshot. UTM returns the assigned name."""
+    options = (f"--name={params.name}",) if params.name is not None else ()
+    return await _change_snapshot("create", params.identifier, *options)
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": True, "openWorldHint": False})
+async def utm_restore_snapshot(params: SnapshotInput) -> str:
+    """Restore a snapshot, replacing the VM's current state and subsequent changes."""
+    output = await _change_snapshot("restore", params.identifier, f"--snapshot={params.snapshot}")
+    return output or f"Restored snapshot '{params.snapshot}' on '{params.identifier}'."
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": True, "openWorldHint": False})
+async def utm_overwrite_snapshot(params: SnapshotInput) -> str:
+    """Replace the snapshot's contents with the VM's current state."""
+    output = await _change_snapshot("overwrite", params.identifier, f"--snapshot={params.snapshot}")
+    return output or f"Overwrote snapshot '{params.snapshot}' on '{params.identifier}'."
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False})
+async def utm_rename_snapshot(params: SnapshotRenameInput) -> str:
+    """Rename a snapshot and return its assigned name."""
+    return await _change_snapshot("rename", params.identifier, f"--snapshot={params.snapshot}", f"--to={params.name}")
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": True, "openWorldHint": False})
+async def utm_delete_snapshot(params: SnapshotInput) -> str:
+    """Delete a snapshot and its saved state."""
+    output = await _change_snapshot("delete", params.identifier, f"--snapshot={params.snapshot}")
+    return output or f"Deleted snapshot '{params.snapshot}' on '{params.identifier}'."
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False})
+async def utm_scan_snapshots(params: VmIdentifierInput) -> str:
+    """Discover snapshots made by other tools and mark snapshots whose data is missing."""
+    output = await _change_snapshot("scan", params.identifier)
+    return output or f"Scanned snapshots for '{params.identifier}'."
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False})
+async def utm_provision_macos_guest(params: ProvisionMacInput) -> str:
+    """Create the first account when starting a freshly installed macOS 27+ guest on macOS 27+."""
+    password = params.password.get_secret_value()
+    if not password or any(character in password for character in "\r\n\0"):
+        raise ToolError("Password must be nonempty and fit on one input line.")
+    options = [f"--provision-username={params.username}", "--provision-password-stdin"]
+    if params.full_name is not None:
+        options.append(f"--provision-full-name={params.full_name}")
+    if params.auto_login:
+        options.append("--provision-auto-login")
+    if params.enable_ssh:
+        options.append("--provision-ssh")
+    output = await _run_utm_feature(
+        "start", *options, "--", params.identifier,
+        minimum="a UTM 5 build with macOS guest provisioning", stdin_data=f"{password}\n", redact_stdin=True,
+    )
+    return output or f"Start with first-boot provisioning requested for '{params.identifier}'."
+
+
+_RELOAD_CONFIGURATION = '''
+on run argv
+    set vmId to item 1 of argv
+    tell application "UTM"
+        set vm to virtual machine id vmId
+        reload configuration vm
+    end tell
+end run
+'''
+
+_UPDATE_QEMU_VLAN = '''
+on run argv
+    set {vmId, nicIndex, subnet, prefix, dhcpStart, dhcpEnd, isolation} to argv
+    set nicIndex to nicIndex as integer
+    tell application "UTM"
+        set vm to virtual machine id vmId
+        if backend of vm is not qemu then error "VLAN configuration requires a QEMU VM."
+        if status of vm is not stopped then error "Stop the VM before updating its network configuration."
+        set config to configuration of vm
+        set nic to item nicIndex of network interfaces of config
+        set nicMode to mode of nic
+        if nicMode is not shared and nicMode is not host then error "VLAN configuration requires a shared or host network interface."
+        if subnet is not "" then set vlan guest address of nic to subnet
+        if prefix is not "" then set vlan guest address ipv6 of nic to prefix
+        if dhcpStart is not "" then set vlan dhcp start address of nic to dhcpStart
+        if dhcpEnd is not "" then set vlan dhcp end address of nic to dhcpEnd
+        if isolation is not "" then set isolate from host of nic to (isolation is "true")
+        set item nicIndex of network interfaces of config to nic
+        update configuration of vm with config
+    end tell
+end run
+'''
+
+
+_CREATE_MAC_VM = '''
+on run argv
+    set {vmName, memoryMiB, diskMiB, recoveryPath} to argv
+    set memoryMiB to memoryMiB as integer
+    set diskMiB to diskMiB as integer
+    tell application "UTM"
+        set config to {name:vmName, os:macOS, memory:memoryMiB, drives:{{guest size:diskMiB}}}
+        if recoveryPath is not "" then set config to config & {macRecoveryIpsw:(POSIX file recoveryPath)}
+        set vm to make new virtual machine with properties {backend:apple, configuration:config}
+        return id of vm
+    end tell
+end run
+'''
+
+_INSTALL_MACOS = '''
+on run argv
+    set vmId to item 1 of argv
+    with timeout of 590 seconds
+        tell application "UTM" to install virtual machine id vmId
+    end timeout
+end run
+'''
+
+_QUERY_MACOS_INSTALL = '''
+on run argv
+    set vmId to item 1 of argv
+    tell application "UTM"
+        set installation to query install virtual machine id vmId
+        return ((installing of installation) as text) & tab & ((progress of installation) as text)
+    end tell
+end run
+'''
+
+
+async def _run_utm_applescript(script: str, *args: str, timeout: float = _UTMCTL_TIMEOUT) -> str:
+    try:
+        return await _run_process(["/usr/bin/osascript", "-e", script, "--", *args], "osascript", timeout)
+    except (OSError, RuntimeError) as exc:
+        raise ToolError(f"UTM 5 AppleScript operation failed: {exc}") from exc
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": True, "openWorldHint": False})
+async def utm_reload_configuration(params: VmUuidInput) -> str:
+    """Reload a stopped VM's configuration from disk, discarding unsaved configuration changes."""
+    identifier = str(params.identifier).upper()
+    await _run_utm_applescript(_RELOAD_CONFIGURATION, identifier)
+    return f"Reloaded configuration for '{identifier}'."
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False})
+async def utm_update_qemu_vlan(params: QemuVlanInput) -> str:
+    """Update supplied VLAN fields on a stopped QEMU VM's shared or host interface."""
+    values = (params.ipv4_subnet, params.ipv6_prefix, params.dhcp_start, params.dhcp_end, params.isolate_from_host)
+    if all(value is None for value in values):
+        raise ToolError("Supply at least one VLAN setting to update.")
+    identifier = str(params.identifier).upper()
+    await _run_utm_applescript(
+        _UPDATE_QEMU_VLAN, identifier, str(params.interface),
+        *("" if value is None else str(value).lower() for value in values),
+    )
+    return f"Updated network interface {params.interface} on '{identifier}'."
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False})
+async def utm_create_macos_vm(params: CreateMacVmInput) -> dict[str, str]:
+    """Create an Apple Virtualization VM for macOS. An optional recovery IPSW selects the installation image."""
+    if params.ipsw_path is not None:
+        path = Path(params.ipsw_path)
+        if not path.is_absolute() or not path.is_file():
+            raise ToolError("The recovery IPSW must be an existing absolute file path.")
+    identifier = await _run_utm_applescript(
+        _CREATE_MAC_VM, params.name, str(params.memory_mib), str(params.disk_mib), params.ipsw_path or "",
+    )
+    try:
+        return {"identifier": str(UUID(identifier)).upper()}
+    except ValueError as exc:
+        raise ToolError("UTM did not return a VM UUID. Check the VM list before creating it again.") from exc
+
+
+@mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": True, "openWorldHint": True})
+async def utm_install_macos(params: VmUuidInput) -> str:
+    """Start installing macOS on a stopped Apple VM. Erases the primary drive and may download a recovery image."""
+    identifier = str(params.identifier).upper()
+    await _run_utm_applescript(_INSTALL_MACOS, identifier, timeout=_MACOS_INSTALL_TIMEOUT)
+    return f"macOS installation started for '{identifier}'. Use utm_get_macos_install_progress to follow it."
+
+
+@mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
+async def utm_get_macos_install_progress(params: VmUuidInput) -> dict[str, Any]:
+    """Query the last macOS installation. Progress is a fraction between zero and one."""
+    output = await _run_utm_applescript(_QUERY_MACOS_INSTALL, str(params.identifier).upper())
+    try:
+        installing, fraction = output.split("\t")
+        progress = float(fraction.replace(",", "."))
+        if installing not in {"true", "false"} or not 0 <= progress <= 1:
+            raise ValueError
+    except ValueError as exc:
+        raise ToolError("UTM returned unexpected macOS installation progress.") from exc
+    return {"installing": installing == "true", "progress": progress}
 
 
 # ===========================================================================
