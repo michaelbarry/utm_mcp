@@ -233,4 +233,6 @@ The automated suite uses a fake CLI for MCP stdio calls. See [the upgrade plan](
 
 ## License
 
-MIT
+UTM MCP is source-available under the [PolyForm Noncommercial License 1.0.0](LICENSE). For commercial licensing options, contact Michael Barry by [opening a GitHub issue](https://github.com/michaelbarry/utm_mcp/issues/new) to request a private follow-up. Keep confidential details out of the issue.
+
+Versions previously distributed under MIT remain available under their original terms. The [MIT license and notice](LICENSE-MIT) also apply to portions of this distribution incorporated under MIT.
