@@ -261,7 +261,7 @@ If MAC regeneration is disabled or a duplicate source/clone MAC is detected, `ut
 uv run --locked python -m unittest discover -s tests -v
 ```
 
-The automated suite uses a fake CLI for MCP stdio calls. See [the upgrade plan](UTM_UPGRADE_PLAN.md) for the live UTM test matrix.
+The automated suite uses a fake CLI for MCP stdio calls.
 
 ## License
 
