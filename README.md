@@ -2,6 +2,9 @@
 
 <!-- mcp-name: io.github.michaelbarry/utm-mcp -->
 
+[![PyPI](https://img.shields.io/pypi/v/utm-mcp)](https://pypi.org/project/utm-mcp/)
+[![MCP Registry](https://img.shields.io/badge/MCP_Registry-utm--mcp-blue)](https://registry.modelcontextprotocol.io/?q=io.github.michaelbarry/utm-mcp)
+
 An MCP (Model Context Protocol) server that provides tools for managing [UTM](https://mac.getutm.app/) virtual machines via the `utmctl` CLI.
 
 ## Prerequisites

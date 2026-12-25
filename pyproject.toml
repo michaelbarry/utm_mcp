@@ -11,6 +11,11 @@ dependencies = [
     "pydantic>=2.0.0",
 ]
 
+[project.urls]
+Homepage = "https://github.com/michaelbarry/utm_mcp"
+Repository = "https://github.com/michaelbarry/utm_mcp"
+Issues = "https://github.com/michaelbarry/utm_mcp/issues"
+
 [project.scripts]
 utm-mcp = "utm_mcp:main"
 
