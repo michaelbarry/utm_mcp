@@ -1,0 +1,23 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.michaelbarry/utm-mcp",
+  "title": "UTM MCP",
+  "description": "Manage UTM VMs on macOS: lifecycle, UTM 5 snapshots, macOS guests, guest exec, files, USB.",
+  "repository": {
+    "url": "https://github.com/michaelbarry/utm_mcp",
+    "source": "github"
+  },
+  "version": "1.0.0",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "registryBaseUrl": "https://pypi.org",
+      "identifier": "utm-mcp",
+      "version": "1.0.0",
+      "runtimeHint": "uvx",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}

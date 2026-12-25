@@ -1,5 +1,7 @@
 # UTM MCP Server
 
+<!-- mcp-name: io.github.michaelbarry/utm-mcp -->
+
 An MCP (Model Context Protocol) server that provides tools for managing [UTM](https://mac.getutm.app/) virtual machines via the `utmctl` CLI.
 
 ## Prerequisites
@@ -9,7 +11,34 @@ An MCP (Model Context Protocol) server that provides tools for managing [UTM](ht
 - [uv](https://docs.astral.sh/uv/getting-started/installation/)
 - UTM must be running in the current user session (`utmctl` uses Apple Events)
 
-## Setup
+## Install from PyPI
+
+No checkout is needed. `uvx` downloads and runs the published package.
+
+Claude Code:
+
+```bash
+claude mcp add -s user utm -- uvx utm-mcp
+```
+
+Claude Desktop, in `~/Library/Application Support/Claude/claude_desktop_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "utm": {
+      "command": "uvx",
+      "args": ["utm-mcp"]
+    }
+  }
+}
+```
+
+If Claude Desktop cannot find `uvx`, use the full path printed by `which uvx`.
+
+The server needs a logged-in macOS desktop session. It does not work over SSH or on a headless Mac.
+
+## Setup from source
 
 ```bash
 git clone https://github.com/michaelbarry/utm_mcp.git

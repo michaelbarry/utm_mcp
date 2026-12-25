@@ -1,13 +1,13 @@
 [project]
 name = "utm-mcp"
-version = "0.1.0"
+version = "1.0.0"
 description = "MCP server for managing UTM virtual machines on macOS"
 readme = "README.md"
 license = "PolyForm-Noncommercial-1.0.0 AND MIT"
 license-files = ["LICENSE", "THIRD-PARTY-NOTICES"]
 requires-python = ">=3.10"
 dependencies = [
-    "mcp>=1.0.0",
+    "mcp>=1.26.0,<2",
     "pydantic>=2.0.0",
 ]
 
